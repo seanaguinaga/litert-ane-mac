@@ -1,0 +1,14 @@
+# macOS
+.DS_Store
+
+# SwiftPM / Build artifacts
+.build/
+.swiftpm/
+LiteRTANE.app/
+
+# Xcode
+DerivedData/
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
