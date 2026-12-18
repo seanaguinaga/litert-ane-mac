@@ -16,6 +16,10 @@ struct ContentView: View {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(.green)
                                 .font(.caption)
+                        } else if section == .backgroundJobs && manager.isBgLoopRunning {
+                            Circle()
+                                .fill(.green)
+                                .frame(width: 8, height: 8)
                         } else if section == .embeddings && manager.isServerRunning {
                             Circle()
                                 .fill(.green)
@@ -36,6 +40,8 @@ struct ContentView: View {
                 ModelsView(manager: manager)
             case .playground:
                 PlaygroundView(manager: manager)
+            case .backgroundJobs:
+                BackgroundJobsView(manager: manager)
             case .embeddings:
                 EmbeddingsServerView(manager: manager)
             }
@@ -607,6 +613,174 @@ struct MessageBubble: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+    }
+}
+
+// MARK: - Background Jobs View
+
+struct BackgroundJobsView: View {
+    @Bindable var manager: ANEEnvironmentManager
+    @State private var customPrompt: String = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Controls bar
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(manager.isBgLoopRunning ? .green : (manager.isBgLoopLoading ? .orange : .gray))
+                        .frame(width: 10, height: 10)
+
+                    Text(manager.bgLoopStatus)
+                        .font(.headline)
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    Picker("Interval", selection: Binding(
+                        get: { manager.bgLoopInterval },
+                        set: { manager.updateBackgroundInterval($0) }
+                    )) {
+                        Text("0.2s").tag(0.2)
+                        Text("1s").tag(1.0)
+                        Text("2s").tag(2.0)
+                        Text("5s").tag(5.0)
+                    }
+                    .frame(width: 120)
+
+                    if manager.isBgLoopRunning || manager.isBgLoopLoading {
+                        Button("Stop Loop", role: .destructive) {
+                            manager.stopBackgroundLoop()
+                        }
+                    } else {
+                        Button {
+                            manager.startBackgroundLoop()
+                        } label: {
+                            Label("Start ANE Background Loop", systemImage: "play.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!manager.status.isReadyForInference || manager.downloadedLLMModels.isEmpty)
+                    }
+                }
+
+                // Live telemetry strip
+                HStack(spacing: 16) {
+                    MetricPill(title: "Jobs Completed", value: "\(manager.bgJobResults.count)")
+                    MetricPill(title: "Avg Latency", value: manager.bgJobResults.isEmpty ? "—" : "\(manager.bgAvgLatencyMs) ms")
+                    MetricPill(title: "Process CPU", value: manager.bgJobResults.isEmpty ? "—" : String(format: "%.1f%%", manager.bgLatestCPU))
+                    MetricPill(title: "Memory (RSS)", value: manager.bgJobResults.isEmpty ? "—" : String(format: "%.0f MB", manager.bgLatestRSS))
+                    Spacer()
+                    Button("Clear Feed") {
+                        manager.bgJobResults.removeAll()
+                    }
+                    .disabled(manager.bgJobResults.isEmpty)
+                }
+
+                // Enqueue custom job into live loop
+                HStack(spacing: 8) {
+                    TextField("Inject a custom text job into the running ANE loop...", text: $customPrompt)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { enqueueCustom() }
+                        .disabled(!manager.isBgLoopRunning)
+                    Button("Enqueue") { enqueueCustom() }
+                        .disabled(!manager.isBgLoopRunning || customPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if let err = manager.bgLoopError {
+                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding()
+            .background(.bar)
+
+            Divider()
+
+            // Live Job Feed
+            if manager.bgJobResults.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "bolt.badge.clock")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("Continuous Text-Only ANE Background Worker")
+                        .font(.headline)
+                    Text("Loads Gemma 4 E2B onto the Apple Neural Engine (~5.6s warm) and continuously runs classification, JSON extraction, summarization, and tagging jobs using <1% total Mac CPU.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(manager.bgJobResults) { item in
+                            GroupBox {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 10) {
+                                        Text("#\(item.jobNumber)")
+                                            .font(.caption.bold().monospacedDigit())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.15))
+                                            .clipShape(Capsule())
+                                        Text("\(item.durationMs) ms")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.green)
+                                        Text(String(format: "CPU %.1f%%", item.cpuPercent))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Text(String(format: "RSS %.0f MB", item.rssMB))
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text(item.timestamp, style: .time)
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    Text(item.prompt)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                    Text(item.output)
+                                        .font(.callout)
+                                        .textSelection(.enabled)
+                                }
+                                .padding(4)
+                            }
+                        }
+                    }
+                    .padding()
+                }
+            }
+        }
+        .navigationTitle("ANE Background Jobs")
+    }
+
+    private func enqueueCustom() {
+        let p = customPrompt
+        customPrompt = ""
+        manager.enqueueBackgroundJob(p)
+    }
+}
+
+struct MetricPill: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.callout.bold().monospacedDigit())
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 }
 

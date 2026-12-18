@@ -40,6 +40,24 @@ final class ANEEnvironmentManager {
     private var activeReplyID: UUID?
     private var readyContinuation: CheckedContinuation<Bool, Never>?
 
+    // Background text-job loop state
+    var isBgLoopRunning: Bool = false
+    var isBgLoopLoading: Bool = false
+    var bgLoopStatus: String = "Stopped"
+    var bgLoopInterval: Double = 1.0
+    var bgLoopLoadSeconds: Double? = nil
+    var bgJobResults: [BackgroundJobResult] = []
+    var bgLoopError: String? = nil
+    private let bgWorker = BackgroundJobWorker()
+
+    static let defaultBgPrompts: [String] = [
+        "Classify this support ticket as billing, bug, or feature (one word): 'My invoice charged twice this month.'",
+        "Extract JSON with keys {action, due} from: 'Remind me to renew my passport next Friday.'",
+        "Summarize in <= 12 words: 'Apple Silicon unified memory lets CPU, GPU, and Neural Engine share tensors.'",
+        "Rewrite in one concise sentence: 'Due to the fact that the server was down, we could not finish the deploy.'",
+        "Generate 3 comma-separated tags for: 'Sourdough focaccia with rosemary, sea salt, and olive oil.'"
+    ]
+
     // Embeddings server state
     var isServerRunning: Bool = false
     var serverLogs: String = ""
@@ -415,7 +433,106 @@ final class ANEEnvironmentManager {
 
     func shutdownAll() {
         stopEmbeddingsServer()
+        stopBackgroundLoop()
         unloadWorker()
+    }
+
+    // MARK: - Background Text-Job Loop (Text-Only ANE)
+
+    var bgAvgLatencyMs: Int {
+        guard !bgJobResults.isEmpty else { return 0 }
+        let total = bgJobResults.reduce(0) { $0 + $1.durationMs }
+        return total / bgJobResults.count
+    }
+
+    var bgLatestCPU: Double {
+        bgJobResults.first?.cpuPercent ?? 0
+    }
+
+    var bgLatestRSS: Double {
+        bgJobResults.first?.rssMB ?? 0
+    }
+
+    func startBackgroundLoop() {
+        guard !isBgLoopRunning && !isBgLoopLoading else { return }
+        guard let spec = ModelSpec.all.first(where: { $0.id == selectedModelID }), isDownloaded(spec) else {
+            bgLoopError = "Download a Gemma 4 E2B model in the Models tab first."
+            return
+        }
+        guard status.isReadyForInference else {
+            bgLoopError = "Complete Setup first."
+            return
+        }
+
+        bgLoopError = nil
+        isBgLoopLoading = true
+        bgLoopStatus = "Loading \(spec.name) onto ANE (text-only)..."
+
+        do {
+            try bgWorker.start(
+                pythonPath: venvPythonPath,
+                modelPath: modelURL(for: spec).path,
+                intervalSeconds: bgLoopInterval,
+                prompts: Self.defaultBgPrompts
+            ) { [weak self] event in
+                Task { @MainActor in
+                    self?.handleBgWorkerEvent(event)
+                }
+            }
+        } catch {
+            isBgLoopLoading = false
+            isBgLoopRunning = false
+            bgLoopError = error.localizedDescription
+            bgLoopStatus = "Failed"
+        }
+    }
+
+    func stopBackgroundLoop() {
+        bgWorker.stop()
+        isBgLoopRunning = false
+        isBgLoopLoading = false
+        bgLoopStatus = "Stopped"
+    }
+
+    func enqueueBackgroundJob(_ prompt: String) {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isBgLoopRunning else { return }
+        bgWorker.enqueue(prompt: trimmed)
+    }
+
+    func updateBackgroundInterval(_ seconds: Double) {
+        bgLoopInterval = seconds
+        if isBgLoopRunning {
+            bgWorker.setInterval(seconds)
+        }
+    }
+
+    private func handleBgWorkerEvent(_ event: BackgroundWorkerEvent) {
+        switch event {
+        case .loading(let msg):
+            isBgLoopLoading = true
+            bgLoopStatus = msg
+
+        case .ready(let loadSeconds, let rssMB):
+            isBgLoopLoading = false
+            isBgLoopRunning = true
+            bgLoopLoadSeconds = loadSeconds
+            bgLoopStatus = String(format: "Running on ANE (loaded in %.2fs · %.0f MB)", loadSeconds, rssMB)
+
+        case .jobResult(let result):
+            bgJobResults.insert(result, at: 0)
+            if bgJobResults.count > 100 {
+                bgJobResults.removeLast(bgJobResults.count - 100)
+            }
+
+        case .error(let msg):
+            bgLoopError = msg
+
+        case .stopped:
+            isBgLoopLoading = false
+            isBgLoopRunning = false
+            bgLoopStatus = "Stopped"
+        }
     }
 
     func unloadWorker() {

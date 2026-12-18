@@ -69,6 +69,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
     case setup = "Setup"
     case models = "Models"
     case playground = "Playground"
+    case backgroundJobs = "Background Jobs"
     case embeddings = "Embeddings Server"
 
     var id: String { rawValue }
@@ -78,6 +79,7 @@ enum SidebarSection: String, CaseIterable, Identifiable {
         case .setup: return "wrench.and.screwdriver"
         case .models: return "square.stack.3d.down.right"
         case .playground: return "bubble.left.and.text.bubble.right"
+        case .backgroundJobs: return "bolt.badge.clock"
         case .embeddings: return "point.3.connected.trianglepath.dotted"
         }
     }
